@@ -1,0 +1,8 @@
+torch>=2.2.0
+torchaudio>=2.2.0
+torchcodec>=0.1
+numpy>=1.26
+matplotlib>=3.8
+scikit-learn>=1.4
+tqdm>=4.66
+wandb>=0.17
