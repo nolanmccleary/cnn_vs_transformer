@@ -1,0 +1,208 @@
+\documentclass{article}
+\usepackage[preprint]{neurips_2026}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{amsfonts}
+\usepackage{nicefrac}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{graphicx}
+
+\title{CNN vs.\ Audio Spectrogram Transformer for Keyword Spotting on Google Speech Commands}
+
+\author{%
+  Nolan McCleary \\
+  Department of Electrical and Computer Engineering \\
+  University of British Columbia \\
+  Student \#33634312 \\
+  \texttt{ncm88@student.ubc.ca}
+}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+We compare two neural network architectures for keyword spotting on the Google Speech Commands v2 dataset \cite{warden2018speech}: a five-block convolutional neural network (CNN) and a mini Audio Spectrogram Transformer (AST) \cite{gong2021ast} inspired by the Vision Transformer \cite{dosovitskiy2020image}. Both models receive identical $1 \times 128 \times 101$ mel spectrogram inputs and are trained from scratch under the same conditions: AdamW, cosine annealing, 30 epochs, fixed seed. On the official 35-class test split the CNN achieves \textbf{95.92\%} accuracy with 1.59M parameters, while the mini-AST achieves \textbf{90.43\%} with 3.25M parameters. The CNN outperforms the larger transformer by 5.49 percentage points, illustrating that convolutional inductive bias provides a strong data-efficiency advantage when transformers are trained from scratch on a moderately-sized audio benchmark.
+\end{abstract}
+
+\section{Introduction}
+
+\paragraph{Motivation.}
+Keyword spotting---the task of identifying a spoken command from a fixed vocabulary---is a core component of voice-controlled interfaces on microcontrollers and smartphones. These systems must operate under tight latency and memory budgets while remaining robust to diverse speakers and acoustic conditions. Representing audio as a mel spectrogram converts the problem into a 2-D image classification task, enabling direct application of architectures originally designed for vision. This shared representation makes keyword spotting an ideal lens through which to compare convolutional and attention-based models: the same input tensor can be fed to both, and any performance differnce is attributable solely to architecture.
+
+\paragraph{Problem definition.}
+Let $\mathbf{x} \in \mathbb{R}^{16000}$ be a one-second, 16\,kHz waveform. We preprocess $\mathbf{x}$ into a log-mel spectrogram $S \in \mathbb{R}^{128 \times 101}$ and seek a classifier $f_\theta : \mathbb{R}^{128 \times 101} \to \Delta^{34}$ that maps each spectrogram to a probability distribution over 35 keyword classes $\mathcal{Y} = \{y_1, \ldots, y_{35}\}$. Models are trained by minimising the cross-entropy loss
+\[
+  \mathcal{L}(\theta) = -\frac{1}{N}\sum_{i=1}^{N} \sum_{c=1}^{35} \mathbf{1}[y_i = c] \log \hat{p}_c(\mathbf{x}_i;\theta),
+\]
+where $\hat{p}_c$ is the predicted probability for class $c$.
+
+\paragraph{Contributions.}
+\begin{enumerate}
+  \item We implement and evaluate a 5-block CNN and a mini-AST under strictly identical preprocessing and training conditions, providing a controlled architectural comparison on Speech Commands v2.
+  \item We show that the CNN (1.59M parameters) outperforms the mini-AST (3.25M parameters) by 5.49 percentage points (95.92\% vs.\ 90.43\%), demonstrating the data-efficiency advantage of translational equivariance when no pre-training is used.
+  \item We release a clean, reproducible codebase with a fixed random seed, cached normalisation statistics, and a README that reproduces the reported results from scratch.
+\end{enumerate}
+
+\section{Related Work}
+
+\paragraph{Google Speech Commands.}
+\citet{warden2018speech} introduced Speech Commands as a benchmark for small-vocabulary keyword spotting. Version~2 contains approximately 105,000 one-second WAV recordings of 35 words from over 2,600 speakers, with official speaker-disjoint train/validation/test splits, making it a standard testbed for architecture comparison.
+
+\paragraph{CNN-based keyword spotting.}
+Convolutional networks applied to mel spectrograms have been the dominant approach for keyword spotting since \citet{sainath2015convolutional}. The shared-weight structure of convolutions provides a strong inductive bias for local time-frequency patterns, and deep stacking of conv-pool blocks has proven highly sample-efficent on speech data.
+
+\paragraph{Audio Spectrogram Transformer.}
+\citet{gong2021ast} applied the Vision Transformer architecture \cite{dosovitskiy2020image} directly to log-mel spectrograms, treating non-overlapping $16 \times 16$ patches as tokens. Pre-trained on ImageNet and fine-tuned on audio benchmarks, AST achieved state-of-the-art results on AudioSet and Speech Commands. Our work trains a smaller variant from scratch to isolate architectural differences from pre-training advantages.
+
+\section{Methods}
+
+\subsection{Dataset and Preprocessing}
+
+We use Google Speech Commands v2 \cite{warden2018speech} with all 35 classes. The dataset provides official splits: 84,843 training, 9,981 validation, and 11,005 test utterances.
+
+Each waveform is padded or truncated to exactly 16,000 samples (1 second at 16\,kHz). We compute a log-mel spectrogram using a 1024-point FFT, hop length of 160 samples (10\,ms), and 128 mel filter banks, yielding a $128 \times 101$ spectrogram. Amplitudes are converted to decibels before normalising by the training-set mean ($\mu = -28.19$) and standard deviation ($\sigma = 23.09$), computed once via Welford's algorithm and cached. Both models receive identical $1 \times 128 \times 101$ tensors; no data augmentation is applied so that performance differences are attributable to architecture alone.
+
+\subsection{CNN Architecture}
+
+Our CNN consists of five convolutional blocks followed by global average pooling and a linear classifier (Figure~\ref{fig:pipeline}). Each block applies a $3\times 3$ convolution with padding 1, batch normalisation, ReLU activation, and $2 \times 2$ max pooling. The channel progression is $1 \to 32 \to 64 \to 128 \to 256 \to 512$. After five pooling operations the spatial dimensions reduce from $128 \times 101$ to $4 \times 3$; global average pooling collapses these to a 512-dimensional vector, which is projected to 35 logits. The model has approximately 1.59M parameters.
+
+Convolutions exploit translational equivariance: a feature detector learned for a phoneme at one time-frequency location is automatically reused across the spectrogram. This is a strong inductive bias for speech, where the same acoustic event can occur at different offsets.
+
+\subsection{Audio Spectrogram Transformer}
+
+Our AST follows the ViT patch-embedding paradigm \cite{dosovitskiy2020image}. The input spectrogram is zero-padded along the time axis from 101 to 112 frames so that both spatial dimensions are divisible by the patch size of 16, yielding a $128 \times 112$ grid. A strided $16 \times 16$ convolution projects each patch to a 256-dimensional embedding, producing a sequence of $8 \times 7 = 56$ patch tokens.
+
+A learnable \texttt{[CLS]} token is prepended and learnable positional embeddings (initialised with truncated normal, $\sigma = 0.02$) are added, giving a sequence of 57 tokens. Four Pre-LayerNorm transformer encoder layers \cite{xiong2020layer} process the sequence, each with 4 attention heads, feed-forward dimension 1024, and dropout 0.1. Each layer computes multi-head self-attention:
+\[
+  \mathrm{Attn}(Q, K, V) = \mathrm{softmax}\!\left(\frac{QK^\top}{\sqrt{d_k}}\right)V,
+\]
+where $Q, K, V \in \mathbb{R}^{L \times d_k}$ are linear projections of the token sequence of length $L = 57$ and $d_k = 64$ (per head). The \texttt{[CLS]} token output is passed through layer normalisation and a linear head to produce 35 logits. The model has approximately 3.25M parameters.
+
+Unlike convolutions, self-attention computes pairwise interactions between all token pairs regardless of their positions, enabling the model to capture global time-frequency dependencies at the cost of no built-in locality prior.
+
+\subsection{Training}
+
+Both models are trained with identical hyperparameters (Table~\ref{tab:hyperparams}): AdamW optimiser, cosine annealing learning rate schedule, batch size 64, and 30 epochs. All experiments use a fixed random seed of 67 for reproducibility. Training is performed on Apple Silicon (MPS backend, Apple M2). The best checkpoint (highest validation accuracy) is saved and used for test evaluation.
+
+\begin{table}[h]
+  \caption{Shared training hyperparameters for both models.}
+  \label{tab:hyperparams}
+  \centering
+  \begin{tabular}{ll}
+    \toprule
+    Hyperparameter & Value \\
+    \midrule
+    Optimiser       & AdamW \\
+    Learning rate   & $10^{-3}$ \\
+    Weight decay    & $10^{-4}$ \\
+    LR schedule     & Cosine annealing ($\eta_{\min} = 10^{-6}$) \\
+    Batch size      & 64 \\
+    Epochs          & 30 \\
+    Random seed     & 67 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Design Choices}
+
+\paragraph{FFT size.}
+We use $n_\text{fft} = 1024$ (64\,ms window) rather than the commonly used 512. A larger window ensures that the mel filter banks have sufficient frequency resolution at low frequencies (below 300\,Hz), avoiding empty filter channels that caused all-zero rows in preliminary experiments.
+
+\paragraph{Decibel conversion.}
+Converting power spectrograms to dB before normalising compresses the dynamic range from several orders of magnitude to a roughly Guassian distribution, which improves gradient flow during training.
+
+\paragraph{Global scalar normalisation.}
+We normalise by a single mean and standard deviation computed over all training spectrograms rather than per-channel or per-sample normalisation. This preserves relative energy differences across frequency bins, which carry phonetically meaningful information.
+
+\paragraph{No data augmentation.}
+We deliberately omit augmentation (e.g., SpecAugment) to hold all factors constant and isolate the architectural comparison. Both models are therefore evaluated under the same data conditions.
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=\linewidth]{results/pipeline_diagram.png}
+  \caption{Overall pipeline. A shared preprocessing stage converts raw waveforms into normalised log-mel spectrograms, which are fed in parallel to the CNN and AST branches. Both branches output a distribution over 35 keyword classes.}
+  \label{fig:pipeline}
+\end{figure}
+
+\section{Experiments}
+
+\subsection{Experimental Setup}
+
+\paragraph{Hardware and software.}
+All experiments ran on an Apple M2 MacBook Air using the MPS (Metal Performance Shaders) backend in PyTorch. Training the CNN for 30 epochs took approximately 2.1 hours (typical epoch $\approx 230$\,s); training the AST took approximately 1.8 hours (typical epoch $\approx 213$\,s). Several epochs exhibited anomolously long wall-clock times due to system sleep; epoch times cited here exclude these outliers.
+
+\paragraph{Dataset splits.}
+We use the official Speech Commands v2 splits: 84,843 train, 9,981 validation, and 11,005 test utterances across 35 classes. The splits are speaker-disjoint, preventing speaker identity from leaking across train and test.
+
+\subsection{Results}
+
+Table~\ref{tab:results} reports test accuracy, parameter count, and typical epoch time for both models. Figure~\ref{fig:curves} shows training and validation loss/accuracy curves over 30 epochs. Figure~\ref{fig:cm} shows normalised confusion matrices on the test set.
+
+\begin{table}[h]
+  \caption{Test set results on Google Speech Commands v2 (35 classes, seed 67).}
+  \label{tab:results}
+  \centering
+  \begin{tabular}{lcccc}
+    \toprule
+    Model & Test Accuracy & Val Accuracy (best) & Parameters & Typical Epoch Time \\
+    \midrule
+    CNN   & \textbf{95.92\%} & 95.77\% (epoch 30) & 1,586,947 & $\approx$230\,s \\
+    AST   & 90.43\%          & 90.83\% (epoch 26) & 3,249,187 & $\approx$213\,s \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=\linewidth]{results/training_curves.png}
+  \caption{Training and validation loss (left) and accuracy (right) over 30 epochs for both models. Dashed lines show training metrics; solid lines show validation metrics.}
+  \label{fig:curves}
+\end{figure}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=\linewidth]{results/confusion_matrices.png}
+  \caption{Normalised confusion matrices on the test set. Each cell shows the fraction of true-class samples predicted as each class. Diagonal entries are per-class recall.}
+  \label{fig:cm}
+\end{figure}
+
+\subsection{Discussion and Analysis}
+
+\paragraph{Convergence rate.}
+The CNN converges rapidly: by epoch 5 it already achieves 94.6\% validation accuracy and 96.2\% training accuracy. The AST, by contrast, requires roughly 20 epochs to stabilise, reaching only 60\% validation accuracy at epoch 5. This gap reflects the absence of locality and equivariance priors in the transformer: without pre-training, the self-attention layers must discover spatial structure from data alone, which is far more sample-inefficient than the weight sharing built into convolutions.
+
+\paragraph{Overfitting behaviour.}
+The CNN eventually memorises the training set---by epoch 22 training accuracy reaches 100\% while validation accuracy plateaus near 95.5\%. The persisting 4.5-point gap is evidence of mild overfitting, but the model does not degrade: the best checkpoint validation accuracy of 95.77\% is achieved late (epoch 30), suggesting the cosine annealing schedule continues to improve generalisation through fine-grained weight refinement. The AST shows a smaller train--val gap (training accuracy 95.5\% vs.\ validation accuracy 90.8\% at the final epoch) because its higher parameter count and dropout (0.1) act as implicit regularisers, but this regularisation comes at the cost of lower absolute accuracy.
+
+\paragraph{Error analysis.}
+The CNN confusion matrix (Figure~\ref{fig:cm}, left) is nearly perfectly diagonal with only faint off-diagonal entries, confirming consistently high per-class recall across all 35 keywords. The AST matrix (Figure~\ref{fig:cm}, right) exhibits visibly brighter off-diagonal scatter, concentrated in pairs of acoustically similar words. Common error patterns on this dataset include confusion between phonetically rhyming pairs such as ``no''/``go'', ``three''/``tree'', and digit words (``one'', ``two'', ``four'', ``five'', ``six'') which share vowel sounds. The CNN resolves these confusions more reliably because its local receptive fields capture fine-grained formant transitions and consonant onsets, whereas the AST's global patch tokens may conflate the spectral envelopes of similar words when learned without pre-training.
+
+\paragraph{Model selection.}
+The CNN is unambiguously the better choice for this setting: it achieves 5.49 percentage points higher test accuracy, converges six times faster, and uses 2$\times$ fewer parameters. The AST's theoretical advantage---global context via self-attention---does not materialise when trained from scratch on $\sim$85k samples. The full AST paper \cite{gong2021ast} achieves state-of-the-art results by pre-training on ImageNet, demonstrating that transformers' representational power is most beneficial when leveraging large-scale pre-training rather than training from scratch on a moderate-scale benchmark.
+
+\section{Conclusion}
+
+We trained and evaluated a convolutional neural network and a mini Audio Spectrogram Transformer on Google Speech Commands v2 under strictly identical conditions. The CNN achieves 95.92\% test accuracy versus 90.43\% for the AST, despite having half the parameters. The CNN also converges six times faster and maintains a cleaner confusion matrix. These results confirm that for moderately-sized datasets without pre-training, the locality and equivariance inductive biases of convolution provide a decisive advantage over global self-attention.
+
+\paragraph{Limitations and future work.}
+Several factors limit the generality of this comparison. First, no data augmentation was applied; techniques such as SpecAugment would likely close the accuracy gap between the models and improve absolute performance for both. Second, a single random seed was used; multi-seed experiments would quantify variance and strengthen statistical claims. Third---and most significantly---the AST was trained from scratch, placing it at a fundamental disadvantage: the original AST paper achieves state-of-the-art accuracy by fine-tuning from ImageNet-pre-trained weights \cite{gong2021ast}. A fair comparison of the transformer's ceiling performance would require a pre-trained initialisation. Finally, only 4 transformer layers were used; deeper configurations might close the gap at the cost of longer training.
+
+\section*{Distribution of Work}
+
+This project was completed individually by Nolan McCleary (with AI assistance). All components---dataset preprocessing, model implementation, training, evaluation, and report writing---were the work of the sole author.
+
+\begin{ack}
+CPEN 355 Final Project, University of British Columbia, 2026.
+\end{ack}
+
+\bibliographystyle{abbrvnat}
+\bibliography{references}
+
+\end{document}
